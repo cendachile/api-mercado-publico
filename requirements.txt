@@ -9,7 +9,7 @@ frozenlist==1.8.0
 idna==3.11
 multidict==6.7.0
 numpy==2.3.4
-openai==0.28.0
+openai==2.45.0
 pandas==2.3.3
 propcache==0.4.1
 python-dateutil==2.9.0.post0

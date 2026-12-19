@@ -3,57 +3,34 @@
 
 import sys
 sys.dont_write_bytecode = True
-import argparse, importlib.util, json, re, datetime, random
+import argparse, json, re, datetime, random
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from common.io_json import leer_json, escribir_json
+from common.config_loader import cargar_config as _cargar_config
+from common.fechas import dias_hasta_cierre
+
+# Claves obligatorias en el config del cliente para este paso.
+_CLAVES_OBLIGATORIAS = [
+    "NOMBRE_CLIENTE", "DIRECTORIO_SALIDA", "PONDERACIONES",
+    "CATEGORIAS_UNSPSC_RELEVANTES", "KEYWORDS_TEMATICAS",
+    "PESO_CATEGORIA_UNSPSC", "PESO_KEYWORDS", "MIN_KEYWORDS_MATCH",
+    "MONTO_OPTIMO_MIN", "MONTO_OPTIMO_MAX",
+    "DIAS_OPTIMOS_PREPARACION", "DIAS_MINIMOS_PREPARACION", "DIAS_MAXIMOS_BENEFICIO",
+    "REGIONES_PRIORITARIAS", "SCORE_MINIMO_RESULTADO",
+]
 
 # -------- util --------
 
 def slug(s: str) -> str:
     return "".join(c.lower() if c.isalnum() else "_" for c in s).strip("_")
 
-def leer_json(path: Path) -> Any:
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-def escribir_json(path: Path, data: Any):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
 def cargar_config(path: Path):
-    spec = importlib.util.spec_from_file_location(path.stem, str(path))
-    mod = importlib.util.module_from_spec(spec)  # type: ignore
-    spec.loader.exec_module(mod)                # type: ignore
-    oblig = [
-        "NOMBRE_CLIENTE","DIRECTORIO_SALIDA","PONDERACIONES",
-        "CATEGORIAS_UNSPSC_RELEVANTES","KEYWORDS_TEMATICAS",
-        "PESO_CATEGORIA_UNSPSC","PESO_KEYWORDS","MIN_KEYWORDS_MATCH",
-        "MONTO_OPTIMO_MIN","MONTO_OPTIMO_MAX",
-        "DIAS_OPTIMOS_PREPARACION","DIAS_MINIMOS_PREPARACION","DIAS_MAXIMOS_BENEFICIO",
-        "REGIONES_PRIORITARIAS","SCORE_MINIMO_RESULTADO"
-    ]
-    faltan = [k for k in oblig if not hasattr(mod, k)]
-    if faltan: raise ValueError(f"{path.name}: faltan claves en config: {faltan}")
-    return mod
+    return _cargar_config(path, requeridas=_CLAVES_OBLIGATORIAS)
 
 def texto(lic: Dict[str, Any]) -> str:
     return (str(lic.get("Nombre") or "") + " " + str(lic.get("Descripcion") or "")).lower()
-
-def dias_hasta_cierre(lic: Dict[str, Any]) -> Optional[int]:
-    v = lic.get("DiasCierreLicitacion")
-    if v is not None and str(v).strip() != "":
-        try: return int(str(v).strip())
-        except Exception: pass
-    from datetime import datetime
-    fc = (lic.get("Fechas") or {}).get("FechaCierre")
-    if not fc: return None
-    try:
-        base = str(fc).rstrip("Z").split(".")[0]
-        dt = datetime.fromisoformat(base)
-        return (dt - datetime.now()).days
-    except Exception:
-        return None
 
 def extraer_unspsc(lic: Dict[str, Any]) -> List[str]:
     out: List[str] = []

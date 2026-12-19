@@ -7,9 +7,12 @@ Sincroniza una base local con la API de licitaciones (modo espejo 1:1).
 """
 import sys
 sys.dont_write_bytecode = True
-import os, json, time, datetime, requests, hashlib
+import os, time, datetime, requests, hashlib
 from pathlib import Path
 from dotenv import load_dotenv
+
+from common.http import safe_get
+from common.io_json import leer_json, escribir_json
 
 load_dotenv()
 
@@ -40,26 +43,19 @@ def log(msg: str):
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(f"[{ts}] {msg}\n")
 
-def leer_json(path: Path, default):
-    try:
-        with open(path, "r", encoding="utf-8") as f: return json.load(f)
-    except Exception: return default
-
-def escribir_json(path: Path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=2)
-
 def fetch_catalog(api_url: str, api_key: str):
     root = api_url.rsplit("/", 1)[0]
-    r = requests.get(f"{root}/catalog", headers={"x-api-key": api_key}, timeout=30)
-    r.raise_for_status()
+    r = safe_get(f"{root}/catalog", headers={"x-api-key": api_key}, timeout=30)
+    if r is None:
+        raise requests.exceptions.RequestException("No se pudo obtener /catalog tras reintentos")
     time.sleep(PAUSA_ENTRE_LLAMADAS)
     data = r.json()
     return data.get("dias", [])
 
 def fetch_dia(api_url: str, api_key: str, fecha: str):
-    r = requests.get(api_url, headers={"x-api-key": api_key}, params={"dia": fecha}, timeout=90)
-    r.raise_for_status()
+    r = safe_get(api_url, headers={"x-api-key": api_key}, params={"dia": fecha}, timeout=90)
+    if r is None:
+        raise requests.exceptions.RequestException(f"No se pudo obtener el día {fecha} tras reintentos")
     time.sleep(PAUSA_ENTRE_LLAMADAS)
     data = r.json()
     if isinstance(data, dict) and "licitaciones" in data:
