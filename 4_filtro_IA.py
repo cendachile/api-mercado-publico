@@ -5,9 +5,10 @@ import sys
 sys.dont_write_bytecode = True
 import os, json, time, random, datetime, logging, hashlib
 from pathlib import Path
-import importlib.util
-import openai
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from common.openai_client import clasificar_si_no, crear_cliente
+from common.config_loader import cargar_config
 
 # ============================================================
 # CONFIG GENERAL
@@ -36,11 +37,7 @@ def obtener_mas_reciente_en(dir_path: Path, patron: str):
     return max(archivos, key=os.path.getmtime) if archivos else None
 
 def cargar_config_cliente(nombre_archivo: str):
-    path = CLIENTES_DIR / nombre_archivo
-    spec = importlib.util.spec_from_file_location(path.stem, str(path))
-    mod  = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return cargar_config(CLIENTES_DIR / nombre_archivo)
 
 def fusionar_sin_duplicar(lst_exist, lst_nueva, clave="CodigoExterno"):
     if not isinstance(lst_exist, list): lst_exist = []
@@ -85,37 +82,24 @@ def path_activas(nombre_cliente: str) -> Path:
 # FUNCIÓN DE EVALUACIÓN IA (una licitación)
 # ============================================================
 
-def evaluar_licitacion(lic, descripcion_cliente, modelo, nombre_cliente):
-    """Evalúa una licitación individual con la IA (retorna 'SI' o 'NO')."""
+def evaluar_licitacion(lic, descripcion_cliente, modelo, nombre_cliente, client, sleep=time.sleep):
+    """Evalúa una licitación con la IA.
+
+    Devuelve (codigo, decision, nombre, desc) donde `decision` es 'SI'/'NO', o
+    **None** si la llamada falló. El None señaliza "pendiente": el caller NO lo
+    cachea, para reintentar en la próxima corrida (fix #2 del review).
+    """
     codigo = lic.get("CodigoExterno")
     nombre = lic.get("Nombre", "").strip()
     desc   = lic.get("Descripcion", "").strip()
 
-    prompt = (
-        f"El cliente se dedica a: {descripcion_cliente}\n\n"
-        f"Evalúa la siguiente licitación:\n"
-        f"{nombre}\n{desc}\n\n"
-        "¿Esta licitación corresponde al tipo de trabajo o rubro del cliente?\n"
-        "Responde solo con 'SI' o 'NO'."
-    )
-
     try:
-        resp = openai.ChatCompletion.create(
-            model=modelo,
-            messages=[
-                {"role": "system", "content": "Responde estrictamente con 'SI' o 'NO'."},
-                {"role": "user", "content": prompt}
-            ],
-            max_tokens=3, temperature=0
-        )
-        decision = resp.choices[0].message["content"].strip().upper()
-        if decision not in ["SI", "NO"]:
-            decision = "NO"
+        decision = clasificar_si_no(nombre, desc, descripcion_cliente, modelo, client=client)
     except Exception as e:
         logging.error(f"{nombre_cliente} - Error API ({codigo}): {e}")
-        decision = "NO"
+        decision = None  # fallo transitorio/definitivo -> pendiente, no se cachea
 
-    time.sleep(PAUSA_ENTRE_REQ + random.uniform(0, 0.2))
+    sleep(PAUSA_ENTRE_REQ + random.uniform(0, 0.2))
     return codigo, decision, nombre, desc
 
 # ============================================================
@@ -128,9 +112,10 @@ def procesar_cliente(config_file: str):
 
     try:
         cfg = cargar_config_cliente(config_file)
-        openai.api_key = getattr(cfg, "IA_API_KEY", None)
-        if not openai.api_key:
+        api_key = getattr(cfg, "IA_API_KEY", None)
+        if not api_key:
             raise ValueError("IA_API_KEY no definida en el config del cliente.")
+        client = crear_cliente(api_key)
 
         modelo = getattr(cfg, "IA_MODELO", "gpt-4o-mini")
         descripcion_cliente = getattr(cfg, "DESCRIPCION_CLIENTE", "")
@@ -182,14 +167,23 @@ def procesar_cliente(config_file: str):
         codigos_si_totales = set(data.get("ia_codigos_si", []))
 
         # --- Evaluación en paralelo ---
+        pendientes_error = 0
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = {
-                executor.submit(evaluar_licitacion, lic, descripcion_cliente, modelo, nombre_cliente): lic
+                executor.submit(evaluar_licitacion, lic, descripcion_cliente, modelo, nombre_cliente, client): lic
                 for lic in pendientes
             }
 
             for idx, future in enumerate(as_completed(futures), start=1):
                 codigo, decision, nombre, desc = future.result()
+
+                # Fix #2: si falló la API (decision None), NO se cachea; queda
+                # pendiente y se reintenta en la próxima corrida.
+                if decision is None:
+                    pendientes_error += 1
+                    print(f"[{idx}/{por_ia}] {codigo}: (error, se reintentará)")
+                    continue
+
                 print(f"[{idx}/{por_ia}] {codigo}: {decision}")
                 bucket[codigo] = decision
                 resultados_finales.append({
@@ -200,6 +194,9 @@ def procesar_cliente(config_file: str):
                 })
                 if decision == "SI":
                     codigos_si_totales.add(codigo)
+
+        if pendientes_error:
+            print(f"⚠️  {pendientes_error} licitaciones quedaron pendientes por error de API (se reintentarán).")
 
         # --- Fusionar y guardar en archivo de ejecución ---
         data["ia_filtro"] = fusionar_sin_duplicar(data.get("ia_filtro", []), resultados_finales)

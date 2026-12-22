@@ -1,0 +1,3 @@
+# Dependencias solo para desarrollo/tests. No se instalan en producción.
+# Uso: pip install -r requirements-dev.txt
+pytest==9.1.1

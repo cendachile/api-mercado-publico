@@ -4,9 +4,12 @@
 import sys
 sys.dont_write_bytecode = True
 
-import os, json, time, logging, datetime, random
+import os, time, logging, datetime, random
 from pathlib import Path
-import requests, importlib.util
+
+from common.http import safe_get
+from common.io_json import leer_json as load_json, escribir_json as guardar_json
+from common.config_loader import cargar_config
 
 # ============================================================
 # CONFIGURACIÓN GENERAL
@@ -32,27 +35,19 @@ logging.basicConfig(
 # UTILIDADES
 # ============================================================
 
-def safe_get(url: str, retries: int = REINTENTOS, backoff=BACKOFF_SEG, timeout=30):
-    for i in range(retries):
-        try:
-            r = requests.get(url, timeout=timeout)
-            if r.status_code == 200:
-                return r
-            logging.warning(f"GET {url} -> {r.status_code}")
-        except Exception as e:
-            logging.warning(f"Excepción GET ({url}): {e}")
-        time.sleep(backoff[min(i, len(backoff)-1)] + random.uniform(0, 1))
-    return None
-
 def cargar_config_cliente(nombre_archivo: str):
-    path = CLIENTES_DIR / nombre_archivo
-    spec = importlib.util.spec_from_file_location(path.stem, str(path))
-    mod  = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    # La validación de API_KEY/BASE_URL se hace explícita en procesar_cliente.
+    return cargar_config(CLIENTES_DIR / nombre_archivo)
 
-def url_detalle(codigo: str, base_url: str, api_key: str) -> str:
-    return f"{base_url}?codigo={codigo}&ticket={api_key}"
+def calcular_nuevas_activas(originales, confirmadas_no_vigentes):
+    """Decide qué licitaciones siguen activas (fix #1 del review).
+
+    Se mantiene TODO salvo lo que la API confirmó explícitamente como NO
+    vigente. Las no verificadas (fallo de red o de parseo) se conservan para
+    reintentar en la próxima corrida; así un fallo transitorio nunca borra una
+    licitación vigente.
+    """
+    return set(originales) - set(confirmadas_no_vigentes)
 
 def obtener_mas_reciente_en(dir_path: Path, patron: str):
     archivos = list(dir_path.glob(patron))
@@ -69,16 +64,6 @@ def obtener_mas_reciente_global(salida_base: Path):
         if cand:
             return cand
     return None
-
-def load_json(path: Path, default):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return default
-
-def guardar_json(path: Path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 def path_activas(nombre_cliente: str) -> Path:
     return HIST_DIR / f"licitaciones_activas_{nombre_cliente.lower()}.json"
@@ -147,12 +132,17 @@ def procesar_cliente(config_file: str):
 
         vigentes, no_vigentes, sin_detalle = 0, 0, 0
         siguen_vigentes = set()
+        # Solo las que la API confirma como NO vigentes se sacarán de activas (#1).
+        confirmadas_no_vigentes = set()
 
         for idx, codigo in enumerate(sorted(codigos_activas), start=1):
             print(f"[{idx}/{len(codigos_activas)}] {nombre_cliente}: consultando {codigo} …")
-            r = safe_get(url_detalle(codigo, base_url, api_key))
+            # El ticket va en params, no en la URL, para que no quede en logs (#3).
+            r = safe_get(base_url, params={"codigo": codigo, "ticket": api_key},
+                         retries=REINTENTOS, backoff=BACKOFF_SEG)
             if not r:
-                logging.warning(f"{nombre_cliente} - sin respuesta para {codigo}")
+                # No verificada: se conserva en activas (no se confirma no-vigencia).
+                logging.warning(f"{nombre_cliente} - sin respuesta para {codigo} (se conserva)")
                 continue
 
             try:
@@ -170,6 +160,7 @@ def procesar_cliente(config_file: str):
                     siguen_vigentes.add(codigo)
                 else:
                     no_vigentes += 1
+                    confirmadas_no_vigentes.add(codigo)
 
                 # --- Actualizar en base_local (si está presente ahí) ---
                 if codigo in mapa_global:
@@ -206,8 +197,10 @@ def procesar_cliente(config_file: str):
             data_exec["resumen"] = list(mapa_exec.values())
             guardar_json(archivo_ejecucion, data_exec)
 
-        # ----- Actualizar archivo de activas (mantener solo las vigentes) -----
-        nuevas_activas = sorted(list(siguen_vigentes))
+        # ----- Actualizar archivo de activas -----
+        # Fix #1: se conserva todo salvo lo confirmado NO vigente. Las no
+        # verificadas (fallo de red/parseo) siguen activas para reintentar.
+        nuevas_activas = sorted(calcular_nuevas_activas(codigos_activas, confirmadas_no_vigentes))
         guardar_json(p_act, {"activas": nuevas_activas})
 
         # ----- Resumen final -----

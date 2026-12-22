@@ -3,8 +3,10 @@
 
 import sys
 sys.dont_write_bytecode = True
-import os, json, datetime
+import os, datetime
 from pathlib import Path
+
+from common.io_json import leer_json, escribir_json
 
 # ============================================================
 # CONFIG
@@ -82,8 +84,7 @@ def procesar_cliente(nombre_cliente: str):
     # --- Cargar scoring ---
     lista_scoring = []
     if path_scoring:
-        with open(path_scoring, "r", encoding="utf-8") as f:
-            scoring_json = json.load(f)
+        scoring_json = leer_json(path_scoring, {})
         lista_scoring = scoring_json.get("resultados", []) if isinstance(scoring_json, dict) else []
 
     # --- Generar resumen a partir de scoring ---
@@ -102,8 +103,7 @@ def procesar_cliente(nombre_cliente: str):
     # --- Cargar consolidados ---
     lista_consolidados = []
     if path_consol and path_consol.exists():
-        with open(path_consol, "r", encoding="utf-8") as f:
-            consol_json = json.load(f)
+        consol_json = leer_json(path_consol, {})
         if isinstance(consol_json, dict):
             if isinstance(consol_json.get("licitaciones"), list):
                 lista_consolidados = consol_json["licitaciones"]
@@ -132,8 +132,7 @@ def procesar_cliente(nombre_cliente: str):
     }
 
     # --- Guardar archivo por ejecución ---
-    with open(archivo_ejecucion, "w", encoding="utf-8") as f:
-        json.dump(salida, f, ensure_ascii=False, indent=2)
+    escribir_json(archivo_ejecucion, salida)
 
     print(f"✅ Datos fusionados y guardados en: {archivo_ejecucion}")
     print(f"   - Consolidados: {len(salida['resultados_consolidados'])}")
@@ -141,16 +140,10 @@ def procesar_cliente(nombre_cliente: str):
     print(f"   - Resumen: {len(salida['resumen'])}")
     print(f"   - Tokens estimados: {tokens_estimados}")
 
-    # --- Limpieza de archivos base ---
-    try:
-        if path_consol and path_consol.exists():
-            os.remove(path_consol)
-            print(f"🧹 Borrado: {path_consol.name}")
-        if path_scoring and path_scoring.exists():
-            os.remove(path_scoring)
-            print(f"🧹 Borrado: {path_scoring.name}")
-    except Exception as e:
-        print(f"⚠️ No se pudieron borrar archivos base: {e}")
+    # NOTA (#6 del review): antes se borraban aquí los archivos fuente
+    # (resultados_consolidados_*.json y scoring_*.json). Ya NO se borran, para
+    # que re-correr el pipeline sea seguro (idempotente) tras un fallo posterior.
+    # El archivo de ejecución es timestamped por corrida, así que no se pisa.
 
 # ============================================================
 # PRINCIPAL

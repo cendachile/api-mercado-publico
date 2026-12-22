@@ -1,6 +1,7 @@
 env/
 .env
 __pycache__/
+.pytest_cache/
 base_local/
 catalog_local.json
 log/

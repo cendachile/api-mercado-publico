@@ -8,34 +8,28 @@ aplica filtros del cliente y genera resultados consolidados.
 """
 import sys
 sys.dont_write_bytecode = True
-import argparse, datetime, importlib.util, json, hashlib, time
+import argparse, datetime, json, hashlib, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from common.io_json import leer_json, escribir_json
+from common.config_loader import cargar_config as _cargar_config
+from common.fechas import dias_hasta_cierre
+
 # ========== paths base ==========
 BASE_DIR = Path(__file__).resolve().parent
+
+_CLAVES_OBLIGATORIAS = [
+    "NOMBRE_CLIENTE", "MONTO_MINIMO", "MONTO_MAXIMO", "TIPOS_LICITACION_ACEPTABLES",
+    "ESTADOS_ACEPTABLES", "MONEDAS_ACEPTABLES", "DIAS_MINIMOS_PREPARACION", "DIRECTORIO_SALIDA",
+]
 
 # ========== utils ==========
 def slug(s: str) -> str:
     return "".join(c.lower() if c.isalnum() else "_" for c in s).strip("_")
 
-def leer_json(path: Path, default):
-    try:
-        with open(path, "r", encoding="utf-8") as f: return json.load(f)
-    except Exception: return default
-
-def escribir_json(path: Path, data: Any):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=2)
-
 def cargar_config(path: Path):
-    spec = importlib.util.spec_from_file_location(path.stem, str(path))
-    mod = importlib.util.module_from_spec(spec)  # type: ignore
-    spec.loader.exec_module(mod)                # type: ignore
-    oblig = ["NOMBRE_CLIENTE","MONTO_MINIMO","MONTO_MAXIMO","TIPOS_LICITACION_ACEPTABLES",
-             "ESTADOS_ACEPTABLES","MONEDAS_ACEPTABLES","DIAS_MINIMOS_PREPARACION","DIRECTORIO_SALIDA"]
-    faltan = [k for k in oblig if not hasattr(mod, k)]
-    if faltan: raise ValueError(f"{path.name}: faltan claves en config: {faltan}")
+    mod = _cargar_config(path, requeridas=_CLAVES_OBLIGATORIAS)
     if not hasattr(mod, "REGIONES_PRIORITARIAS"): mod.REGIONES_PRIORITARIAS = []  # no se usa para filtrar
     if not hasattr(mod, "MAX_DIAS_ATRAS"):        mod.MAX_DIAS_ATRAS = 30
     return mod
@@ -43,22 +37,6 @@ def cargar_config(path: Path):
 def hash_config(path: Path) -> str:
     try: return hashlib.md5(path.read_bytes()).hexdigest()[:10]
     except Exception: return "nohash"
-
-def parse_int_safe(v: Any) -> Optional[int]:
-    try: return int(str(v)) if v is not None and str(v).strip() != "" else None
-    except Exception: return None
-
-def parse_iso(s: Optional[str]) -> Optional[datetime.datetime]:
-    if not s: return None
-    s = s.rstrip("Z")
-    try: return datetime.datetime.fromisoformat(s.split(".")[0])
-    except Exception: return None
-
-def dias_hasta_cierre(lic: Dict[str, Any]) -> Optional[int]:
-    d = parse_int_safe(lic.get("DiasCierreLicitacion"))
-    if d is not None and d >= 0: return d
-    fc = parse_iso(((lic.get("Fechas") or {}).get("FechaCierre")))
-    return (fc - datetime.datetime.now()).days if fc else None
 
 def fmt_dur(s: float) -> str:
     s = int(s)
